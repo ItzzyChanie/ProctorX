@@ -2050,6 +2050,300 @@
   transform: translateY(-2px);
 }
 
+/* 7b. Gradients & interactive scrolling ----------------------------------
+   Values come from useScrollFx: --scroll, --hero, --p, --mx/--my.        */
+
+/* Scroll progress bar across the top of the window */
+.lp-scrollbar {
+  position: fixed;
+  z-index: 60;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(90deg, #2563eb, #38bdf8 60%, #a5f3fc);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.7);
+  transform: scaleX(var(--scroll, 0));
+  transform-origin: left;
+  pointer-events: none;
+}
+
+/* Nav: the link for the section you're reading gets a gradient underline */
+.lp-links a {
+  position: relative;
+}
+.lp-links a:after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--grad);
+  transform: scaleX(0);
+  transition: transform 0.3s var(--ease);
+}
+.lp-links a.active {
+  color: var(--ink);
+}
+.lp-links a.active:after {
+  transform: scaleX(1);
+}
+
+/* Primary buttons: the gradient slides on hover */
+.lp-btn.primary,
+.lp-back-top {
+  background: linear-gradient(110deg, #2563eb, #38bdf8 50%, #2563eb);
+  background-size: 200% 100%;
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease,
+    background-position 0.6s var(--ease),
+    opacity 0.2s ease,
+    visibility 0.2s ease;
+}
+.lp-btn.primary:hover,
+.lp-back-top:hover {
+  background-position: 100% 0;
+}
+
+/* Hero light beam: same cone and glow as before, in a wider box. The cone
+   spreads ±58°, so at 660px tall it reaches ~1056px either side of centre;
+   a 1500px box cut its sides off on wide screens. 2300px fits the whole
+   cone. The glow ellipse is set in px (it was 28% × 80% of the old 1500 ×
+   660 box) so widening the box doesn't stretch it. */
+@media (min-width: 781px) {
+  .lp-preview-stage:before {
+    width: 2300px;
+    background:
+      radial-gradient(
+        ellipse 420px 528px at 50% 100%,
+        rgba(56, 189, 248, 0.22),
+        transparent 70%
+      ),
+      conic-gradient(
+        from -58deg at 50% 100%,
+        transparent 0deg,
+        rgba(37, 99, 235, 0.2) 24deg,
+        rgba(56, 189, 248, 0.32) 58deg,
+        rgba(37, 99, 235, 0.2) 92deg,
+        transparent 116deg
+      );
+  }
+}
+
+/* 3D objects (Scene3D.tsx). The canvases never take clicks. */
+.lp-3d {
+  position: absolute;
+  z-index: 1;
+  display: block;
+  pointer-events: none;
+}
+/* !important beats the inline pointer-events on the Canvas wrapper div */
+.lp-3d,
+.lp-3d * {
+  pointer-events: none !important;
+}
+#features .lp-container,
+.lp-final .lp-container {
+  position: relative;
+}
+/* Features: the lens floats in the empty space right of the heading */
+.lp-3d-features {
+  top: -80px;
+  right: -20px;
+  width: 460px;
+  height: 340px;
+}
+@media (max-width: 1080px) {
+  .lp-3d-features {
+    display: none;
+  }
+}
+/* Final call to action: a canvas larger than the box, so the shapes can hang
+   over its corners without being clipped. Scene3D reads these insets to find
+   the box's corners. */
+.lp-3d-final {
+  inset: -170px -140px;
+}
+@media (max-width: 600px) {
+  .lp-3d-final {
+    inset: -110px -14px;
+  }
+}
+
+/* Section backdrops: one big object behind the content of a section */
+/* left/top/width/height are set inline: a box around the object only */
+.lp-section > .lp-3d {
+  z-index: 0;
+}
+.lp-section > .lp-container {
+  position: relative;
+  z-index: 1;
+}
+
+/* Frosted-glass cards in the sections with a backdrop object, so the part
+   of the object behind a card shows through blurred */
+:is(#workflow, #roles, #institutions, #privacy, #faq)
+  :is(.lp-insight, .lp-roles, .lp-keep > div, .lp-faq-list details) {
+  background: linear-gradient(
+    180deg,
+    rgba(16, 23, 38, 0.55),
+    rgba(11, 16, 27, 0.42)
+  );
+  -webkit-backdrop-filter: blur(28px) saturate(150%);
+  backdrop-filter: blur(28px) saturate(150%);
+}
+#faq .lp-faq-list details[open] {
+  background: rgba(16, 23, 38, 0.68);
+}
+#roles .lp-tabs {
+  background: rgba(7, 10, 18, 0.35);
+}
+#roles .lp-role-preview {
+  background: rgba(8, 12, 22, 0.6);
+}
+#roles .lp-role-preview > header {
+  background: rgba(11, 17, 29, 0.6);
+}
+
+/* Hero laptop: the screen starts tilted back and opens flat as you scroll */
+.lp-laptop-screen {
+  transform: perspective(1800px)
+    rotateX(calc((1 - var(--hero, 1)) * 22deg));
+  transform-origin: bottom center;
+  will-change: transform;
+}
+
+/* Headings: letters shade from white to sky along the line */
+.lp-heading h2 .lp-word > span,
+.lp-final h2 .lp-word > span {
+  color: color-mix(
+    in oklab,
+    #fff,
+    #7dd3fc calc(max(0, var(--c) / var(--n) - 0.3) * 140%)
+  );
+}
+
+/* Cards: a gradient edge and soft light that follow the cursor */
+.lp-glow {
+  position: relative;
+  transition: border-color 0.3s ease;
+}
+.lp-glow:hover {
+  border-color: var(--line-2);
+}
+.lp-glow:before,
+.lp-glow:after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+.lp-glow:before {
+  background: radial-gradient(
+    70px circle at var(--mx, 50%) var(--my, 0%),
+    rgba(59, 130, 246, 0.12),
+    transparent 70%
+  );
+  mix-blend-mode: screen;
+}
+.lp-glow:after {
+  padding: 1px;
+  background: radial-gradient(
+    60px circle at var(--mx, 50%) var(--my, 0%),
+    rgba(125, 211, 252, 0.8),
+    rgba(37, 99, 235, 0.35) 45%,
+    transparent 75%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+.lp-glow:hover:before,
+.lp-glow:hover:after {
+  opacity: 1;
+}
+
+/* How it works: a gradient line fills step by step as you scroll */
+.lp-steps li:after {
+  content: '';
+  position: absolute;
+  top: -0.5px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--grad);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+  transform: scaleX(clamp(0, var(--p, 0) * 5 - var(--j, 0), 1));
+  transform-origin: left;
+  transition: transform 0.2s linear;
+}
+.lp-steps li > span {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line-2);
+  border-radius: 50%;
+  background: var(--surface);
+  --k: clamp(0, var(--p, 0) * 5 - var(--j, 0), 1);
+  box-shadow:
+    0 0 0 3px rgba(56, 189, 248, calc(var(--k) * 0.12)),
+    0 0 18px rgba(56, 189, 248, calc(var(--k) * 0.45));
+  border-color: rgba(56, 189, 248, calc(0.2 + var(--k) * 0.6));
+  transition:
+    box-shadow 0.3s ease,
+    border-color 0.3s ease;
+}
+
+/* Final call to action: glow from above and a travelling gradient border */
+@property --lp-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+.lp-final .lp-container > div {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(60% 90% at 50% 0%, rgba(37, 99, 235, 0.24), transparent 70%),
+    radial-gradient(40% 60% at 50% 120%, rgba(56, 189, 248, 0.12), transparent 70%),
+    var(--surface);
+}
+.lp-final .lp-container > div:before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--lp-angle),
+    transparent 0deg,
+    transparent 220deg,
+    #2563eb 290deg,
+    #7dd3fc 330deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: lp-spin 6s linear infinite;
+}
+@keyframes lp-spin {
+  to {
+    --lp-angle: 360deg;
+  }
+}
+
 /* 8. Responsive ---------------------------------------------------------- */
 @media (max-width: 1140px) {
   .landing-page {

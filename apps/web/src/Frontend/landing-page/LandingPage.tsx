@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useId, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import { Fragment, Suspense, lazy, useEffect, useId, useRef, useState } from 'react';
+import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -23,7 +23,13 @@ import {
 } from 'lucide-react';
 import { SignInModal } from '../../components/SignInModal';
 import proctorXLogo from '../../assets/ProctorX-Logo.png';
+import type { SceneKind } from './Scene3D';
+import { backdropFrame, isBackdrop } from './backdrops';
+import type { BackdropFrame } from './backdrops';
 import './LandingPage.css';
+
+/* three.js is only downloaded when a 3D scene is about to scroll into view */
+const Scene3D = lazy(() => import('./Scene3D'));
 
 /* ------------------------------------------------------------------ */
 /* Content                                                             */
@@ -39,6 +45,7 @@ const nav = [
   ['Privacy', '#privacy'],
   ['FAQ', '#faq'],
 ] as const;
+const sectionIds = ['top', ...nav.map(([, href]) => href.slice(1))];
 
 const steps: [string, string][] = [
   [
@@ -357,6 +364,106 @@ function CountUp({ value, delay = 300 }: { value: string; delay?: number }) {
   return <span ref={ref}>{shown}</span>;
 }
 
+/**
+ * Scroll- and pointer-linked effects. Values are written as CSS variables on
+ * the few elements that use them (not the page root), so a scroll frame only
+ * restyles those elements:
+ *   --scroll   0→1 page progress            (.lp-scrollbar)
+ *   --hero     0→1 over the first 520px     (.lp-laptop-screen opens up)
+ *   --p        0→1 as a block crosses the viewport ([data-progress])
+ *   --mx/--my  pointer position inside the hovered .lp-glow card
+ */
+function useScrollFx(root: RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const page = root.current;
+    if (!page) return;
+    const reduced = prefersReducedMotion();
+    const bar = page.querySelector<HTMLElement>('.lp-scrollbar');
+    const screen = page.querySelector<HTMLElement>('.lp-laptop-screen');
+    const tracks = [...page.querySelectorAll<HTMLElement>('[data-progress]')];
+    const clamp = (n: number) => Math.max(0, Math.min(1, n)).toFixed(3);
+    let frame = 0;
+
+    // Values last written, so unchanged ones aren't written (and restyled) again
+    const written = new WeakMap<HTMLElement, string>();
+    const write = (el: HTMLElement | null, name: string, value: string) => {
+      if (!el || written.get(el) === value) return;
+      written.set(el, value);
+      el.style.setProperty(name, value);
+    };
+
+    const update = () => {
+      frame = 0;
+      // Read all layout first, then write, so the writes never force a
+      // second layout inside the same frame
+      const vh = window.innerHeight;
+      const max = document.documentElement.scrollHeight - vh;
+      const y = window.scrollY;
+      const tops = tracks.map((el) => el.getBoundingClientRect().top);
+
+      write(bar, '--scroll', clamp(max > 0 ? y / max : 0));
+      write(screen, '--hero', reduced ? '1' : clamp(y / 520));
+      tracks.forEach((el, i) => {
+        // 0 when the block's top is at 85% of the viewport, 1 at 35%
+        write(el, '--p', reduced ? '1' : clamp((vh * 0.85 - tops[i]) / (vh * 0.5)));
+      });
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+
+    // Card spotlight: at most one update per frame
+    let pointerFrame = 0;
+    let lastPointer: PointerEvent | null = null;
+    const movePointer = () => {
+      pointerFrame = 0;
+      const e = lastPointer;
+      if (!e) return;
+      const el = (e.target as Element).closest<HTMLElement>('.lp-glow');
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      el.style.setProperty('--mx', `${e.clientX - r.left}px`);
+      el.style.setProperty('--my', `${e.clientY - r.top}px`);
+    };
+    const onPointer = (e: PointerEvent) => {
+      lastPointer = e;
+      if (!pointerFrame) pointerFrame = requestAnimationFrame(movePointer);
+    };
+
+    update();
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    page.addEventListener('pointermove', onPointer, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      cancelAnimationFrame(pointerFrame);
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+      page.removeEventListener('pointermove', onPointer);
+    };
+  }, [root]);
+}
+
+/** Id of the section crossing the middle of the viewport (nav highlight). */
+function useActiveSection() {
+  const [active, setActive] = useState('top');
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) =>
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) setActive(entry.target.id);
+        }),
+      { rootMargin: '-45% 0px -50% 0px' }
+    );
+    sectionIds.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) observer.observe(el);
+    });
+    return () => observer.disconnect();
+  }, []);
+  return active;
+}
+
 function useScrolledPast(offset: number) {
   const [past, setPast] = useState(false);
   useEffect(() => {
@@ -371,6 +478,133 @@ function useScrolledPast(offset: number) {
 /* ------------------------------------------------------------------ */
 /* Small building blocks                                               */
 /* ------------------------------------------------------------------ */
+
+/*
+ * Setting up a 3D scene (WebGL context, lighting, shader compile) takes a
+ * moment of main-thread work. Doing that mid-scroll causes a hitch, so scenes
+ * are set up one at a time while the browser is idle after the page loads.
+ * A scene that is about to scroll into view skips the queue.
+ */
+const mountQueue: (() => void)[] = [];
+let queueRunning = false;
+function idle(callback: () => void) {
+  if ('requestIdleCallback' in window) {
+    window.requestIdleCallback(callback, { timeout: 2000 });
+  } else {
+    setTimeout(callback, 200);
+  }
+}
+function runMountQueue() {
+  const next = mountQueue.shift();
+  if (!next) {
+    queueRunning = false;
+    return;
+  }
+  next();
+  // leave a gap so each setup gets its own idle period
+  setTimeout(() => idle(runMountQueue), 250);
+}
+function queueMount(mount: () => void) {
+  mountQueue.push(mount);
+  if (queueRunning) return;
+  queueRunning = true;
+  const start = () => setTimeout(() => idle(runMountQueue), 800);
+  if (document.readyState === 'complete') start();
+  else window.addEventListener('load', start, { once: true });
+}
+
+/**
+ * Slot for a decorative 3D scene. It's set up while the browser is idle (or
+ * when it comes within 800px of the viewport), and only animates while it's
+ * on screen. Section backdrops get a canvas sized to a box around their
+ * object instead of the whole section.
+ */
+function Objects3D({ kind }: { kind: SceneKind }) {
+  const ref = useRef<HTMLElement>(null);
+  const [mounted, setMounted] = useState(false);
+  const [onScreen, setOnScreen] = useState(false);
+  const [frame, setFrame] = useState<BackdropFrame>();
+  const backdrop = isBackdrop(kind) ? kind : null;
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let done = false;
+    const mount = () => {
+      if (done) return;
+      done = true;
+      near.disconnect();
+      // skip slots hidden by CSS (e.g. the Features lens on small screens)
+      if (el.getClientRects().length) setMounted(true);
+    };
+    const near = new IntersectionObserver(
+      ([entry]) => entry.isIntersecting && mount(),
+      { rootMargin: '800px 0px' }
+    );
+    const visible = new IntersectionObserver(([entry]) =>
+      setOnScreen(entry.isIntersecting)
+    );
+    near.observe(el);
+    visible.observe(el);
+    queueMount(mount);
+    return () => {
+      done = true;
+      near.disconnect();
+      visible.disconnect();
+    };
+  }, []);
+
+  // Backdrops: place the canvas box from the section's size. Only a width
+  // change (window resize) re-places it: content growing the section, like an
+  // FAQ answer opening, must not move the object.
+  useEffect(() => {
+    const section = ref.current?.parentElement;
+    if (!backdrop || !section) return;
+    let lastWidth = -1;
+    const measure = () => {
+      const width = section.clientWidth;
+      if (width === lastWidth) return;
+      lastWidth = width;
+      const next = backdropFrame(backdrop, width, section.clientHeight);
+      setFrame((prev) =>
+        prev &&
+        prev.width === next.width &&
+        prev.height === next.height &&
+        prev.left === next.left &&
+        prev.top === next.top &&
+        prev.size === next.size
+          ? prev
+          : next
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, [backdrop]);
+
+  const style: CSSProperties | undefined = frame && {
+    left: frame.left,
+    top: frame.top,
+    width: frame.size,
+    height: frame.size,
+  };
+
+  return (
+    <aside
+      ref={ref}
+      className={`lp-3d lp-3d-${kind}`}
+      style={style}
+      aria-hidden="true"
+    >
+      {mounted && (!backdrop || frame) && (
+        <Suspense fallback={null}>
+          <Scene3D kind={kind} active={onScreen} frame={frame} />
+        </Suspense>
+      )}
+    </aside>
+  );
+}
 
 function Logo() {
   return (
@@ -565,15 +799,22 @@ function Navbar({
 }) {
   const [menu, setMenu] = useState(false);
   const scrolled = useScrolledPast(72);
+  const active = useActiveSection();
   return (
     <header
       className={`lp-nav-wrap ${scrolled || menu ? 'scrolled' : 'at-top'}`}
     >
+      <i className="lp-scrollbar" aria-hidden="true" />
       <nav className="lp-nav">
         <Logo />
         <div className="lp-links">
           {nav.map(([label, href]) => (
-            <a key={href} href={href}>
+            <a
+              key={href}
+              href={href}
+              className={href === `#${active}` ? 'active' : ''}
+              aria-current={href === `#${active}` ? 'location' : undefined}
+            >
               {label}
             </a>
           ))}
@@ -758,12 +999,13 @@ function Features() {
   return (
     <section className="lp-section" id="features">
       <div className="lp-container">
+        <Objects3D kind="features" />
         <Heading
           title="What professors see during an exam"
           copy="A live view of every student, with the moments that need a second look pulled to the top."
         />
         <div className="lp-bento">
-          <article className="lp-card large" data-reveal style={vars({ '--i': 0 })}>
+          <article className="lp-glow lp-card large" data-reveal style={vars({ '--i': 0 })}>
             <h3>Live monitoring wall</h3>
             <p>
               Screen and camera tiles for the whole class, with each
@@ -797,7 +1039,7 @@ function Features() {
               </footer>
             </div>
           </article>
-          <article className="lp-card" data-reveal style={vars({ '--i': 1 })}>
+          <article className="lp-glow lp-card" data-reveal style={vars({ '--i': 1 })}>
             <h3>Flags that wait before firing</h3>
             <p>
               A glance or a cough is ignored. Looking away, a missing face or a
@@ -826,7 +1068,7 @@ function Features() {
               </div>
             </div>
           </article>
-          <article className="lp-card" data-reveal style={vars({ '--i': 2 })}>
+          <article className="lp-glow lp-card" data-reveal style={vars({ '--i': 2 })}>
             <h3>Evidence with every incident</h3>
             <p>
               Tab switches and fullscreen exits save a short screen clip, so a
@@ -849,7 +1091,7 @@ function Features() {
               ))}
             </ol>
           </article>
-          <article className="lp-card wide" data-reveal style={vars({ '--i': 3 })}>
+          <article className="lp-glow lp-card wide" data-reveal style={vars({ '--i': 3 })}>
             <div>
               <h3>Exams in one place</h3>
               <p>
@@ -895,7 +1137,7 @@ function Features() {
               ))}
             </div>
           </article>
-          <article className="lp-card dept" data-reveal style={vars({ '--i': 4 })}>
+          <article className="lp-glow lp-card dept" data-reveal style={vars({ '--i': 4 })}>
             <h3>A department view for Deans</h3>
             <p>
               Incident rates by department and term, so patterns show up
@@ -912,9 +1154,10 @@ function Features() {
 function Workflow() {
   return (
     <section className="lp-section muted" id="workflow">
+      <Objects3D kind="workflow" />
       <div className="lp-container">
         <Heading title="From setup to results" />
-        <ol className="lp-steps" data-reveal>
+        <ol className="lp-steps" data-reveal data-progress>
           {steps.map(([title, copy], j) => (
             <li key={title} style={vars({ '--j': j })}>
               <span>{j + 1}</span>
@@ -972,6 +1215,7 @@ function Roles() {
   const [, , title, copy, points] = roles[active];
   return (
     <section className="lp-section" id="roles">
+      <Objects3D kind="roles" />
       <div className="lp-container">
         <Heading
           title="Three portals, one system"
@@ -1020,12 +1264,13 @@ function Roles() {
 function Institutions() {
   return (
     <section className="lp-section institutions" id="institutions">
+      <Objects3D kind="institutions" />
       <div className="lp-container lp-institution-grid">
         <Heading
           title="Numbers a Dean can act on"
           copy="See how many sessions ran clean, how many needed review, and which departments need attention. Reports break it down by department and faculty."
         />
-        <div className="lp-insight" data-reveal style={vars({ '--i': 1 })}>
+        <div className="lp-glow lp-insight" data-reveal style={vars({ '--i': 1 })}>
           <header>
             <span>
               <small>INSTITUTIONAL INSIGHT</small>
@@ -1060,13 +1305,14 @@ function Institutions() {
 function Privacy() {
   return (
     <section className="lp-section muted" id="privacy">
+      <Objects3D kind="privacy" />
       <div className="lp-container">
         <Heading
           title="What we keep, and what we don’t"
           copy="ProctorX follows the Data Privacy Act of 2012 (RA 10173). It keeps only what a professor needs to review an incident."
         />
         <div className="lp-keep">
-          <div data-reveal style={vars({ '--i': 0 })}>
+          <div className="lp-glow" data-reveal style={vars({ '--i': 0 })}>
             <h3>Kept</h3>
             <ul>
               {kept.map((item, j) => (
@@ -1077,7 +1323,7 @@ function Privacy() {
               ))}
             </ul>
           </div>
-          <div data-reveal style={vars({ '--i': 1 })}>
+          <div className="lp-glow" data-reveal style={vars({ '--i': 1 })}>
             <h3>Never kept</h3>
             <ul>
               {neverKept.map((item, j) => (
@@ -1101,11 +1347,12 @@ function Privacy() {
 function Faq() {
   return (
     <section className="lp-section" id="faq">
+      <Objects3D kind="faq" />
       <div className="lp-container lp-faq">
         <Heading title="Common questions" />
         <div className="lp-faq-list" data-reveal>
           {faqs.map(([q, a], j) => (
-            <details key={q} style={vars({ '--j': j })}>
+            <details className="lp-glow" key={q} style={vars({ '--j': j })}>
               <summary>
                 {q}
                 <Plus size={18} />
@@ -1167,6 +1414,8 @@ function Footer({
 
 export default function LandingPage() {
   useReveal();
+  const pageRef = useRef<HTMLDivElement>(null);
+  useScrollFx(pageRef);
   const navigate = useNavigate();
   const location = useLocation();
   const [signIn, setSignIn] = useState(false);
@@ -1179,7 +1428,7 @@ export default function LandingPage() {
     }
   }, [location.state, navigate]);
   return (
-    <div className="landing-page">
+    <div className="landing-page" ref={pageRef}>
       <Navbar openAccess={openAccess} getStarted={getStarted} />
       <main>
         <Hero getStarted={getStarted} />
@@ -1208,6 +1457,7 @@ export default function LandingPage() {
                 </button>
               </span>
             </div>
+            <Objects3D kind="final" />
           </div>
         </section>
       </main>
