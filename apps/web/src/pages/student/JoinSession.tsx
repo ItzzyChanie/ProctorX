@@ -1137,6 +1137,20 @@ export default function JoinSession() {
 
   useEffect(() => {
     if (!exam || submitted) return;
+    // A browser copy can target the document when a question's text is selected.
+    const blockedEvents = ['copy', 'cut', 'paste', 'dragstart', 'drop'];
+    const preventTextTransfer = (event: Event) => event.preventDefault();
+    const options = { capture: true };
+    for (const event of blockedEvents)
+      document.addEventListener(event, preventTextTransfer, options);
+    return () => {
+      for (const event of blockedEvents)
+        document.removeEventListener(event, preventTextTransfer, options);
+    };
+  }, [exam, submitted]);
+
+  useEffect(() => {
+    if (!exam || submitted) return;
     const timer = window.setInterval(
       () => setRemainingSeconds((value) => Math.max(0, value - 1)),
       1000
